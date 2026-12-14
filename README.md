@@ -1,6 +1,7 @@
 # ASCII Studio
 
 Makes vertical videos of 3D objects drawn in letters, building themselves above the code that draws them.
+Inspired by the ASCII reels of [@dwcminh.ascii](https://www.instagram.com/dwcminh.ascii/).
 
 It is a plain static website: no build step, no server code, nothing uploaded. Videos are encoded in the visitor's browser.
 
