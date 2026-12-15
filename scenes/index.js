@@ -7,5 +7,5 @@ export default [
   "5-birthday-cake.js",
   "6-planet.js",
   "7-snowman.js",
-  "8-picture.js",
+  "8-your-file.js",
 ]

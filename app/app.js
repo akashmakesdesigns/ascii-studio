@@ -1,5 +1,7 @@
 import { makeFilm, W, H, FPS, FONT } from "../engine/film.js"
 import files from "../scenes/index.js"
+import { times } from "../engine/render.js"
+import { readFiles, canRead, ACCEPT } from "./import.js"
 
 const $ = (id) => document.getElementById(id)
 const screen = $("screen").getContext("2d", { alpha: false })
@@ -7,9 +9,17 @@ const PICKS = {
   weather: [["snow", "Snow"], ["stars", "Stars"], ["embers", "Embers"], ["confetti", "Confetti"], ["none", "Nothing"]],
   duration: [[10, "10 s"], [15, "15 s"], [20, "20 s"], [30, "30 s"]],
   turns: [[0, "Still"], [0.5, "Slow"], [1, "Normal"], [2, "Fast"]],
+  shape: [["cut", "Cut-out"], ["puffy", "Puffy"], ["relief", "Relief"]],
+  axis: [["y", "Y, upright"], ["x", "X, head over heels"], ["z", "Z, like a wheel"]],
 }
+const SHAPE_HINT = {
+  cut: "A flat slab with sides, each shape standing a little in front of the last.",
+  puffy: "Rounded like a balloon, thickest in the middle.",
+  relief: "Bright parts come forward, like a coin. Best for photos.",
+}
+const FLAT_POSE = { x: 0, y: 0, z: 0, size: 100 }
 const saved = (() => { try { return JSON.parse(localStorage.ascii) || {} } catch { return {} } })()
-const state = { scene: saved.scene, handle: saved.handle || "", byScene: saved.byScene || {}, picture: null, music: null }
+const state = { scene: saved.scene, handle: saved.handle || "", byScene: saved.byScene || {}, upload: null, music: null }
 const save = () => {
   try { localStorage.ascii = JSON.stringify({ scene: state.scene, handle: state.handle, byScene: state.byScene }) } catch {}
 }
@@ -23,7 +33,7 @@ async function load() {
   engineSource = await fetch(new URL("../engine/render.js", import.meta.url)).then((r) => r.text())
   const loaded = await Promise.allSettled(files.map(async (f) => {
     const [m, source] = await Promise.all([import(`../scenes/${f}`), fetch(new URL(`../scenes/${f}`, import.meta.url)).then((r) => r.text())])
-    return { file: f, id: f.replace(/^\d+-|\.js$/g, ""), info: m.info, build: m.build, source }
+    return { file: f, id: f.replace(/^\d+-|\.js$/g, ""), info: m.info, build: m.build, listing: m.listing, source }
   }))
   loaded.forEach((r, i) => r.status === "rejected" && say(`${files[i]} has a mistake in it: ${r.reason.message}`, true))
   scenes = loaded.filter((r) => r.status === "fulfilled").map((r) => r.value)
@@ -38,11 +48,14 @@ async function load() {
 const scene = () => scenes.find((s) => s.id === state.scene)
 function choice(s = scene()) {
   const own = state.byScene[s.id] || {}
+  const upload = s.info.upload ? state.upload : null
   return {
     message: s.info.message, weather: s.info.weather, duration: 20, turns: 1, showCode: true,
-    file: s.info.file, code: "", words: s.info.words, ...own,
+    file: upload ? upload.name.replace(/\.[^.]*$/, "").replace(/[^\w-]+/g, "_").toLowerCase() + ".js" : s.info.file,
+    code: "", words: s.info.words, axis: "y", shape: "cut", depth: 0.5, keep: true, ...own,
+    pose: { ...FLAT_POSE, ...own.pose },
     colors: { ...s.info.colors, ...own.colors }, handle: state.handle,
-    input: { words: own.words ?? s.info.words, picture: state.picture },
+    input: { words: own.words ?? s.info.words, upload, shape: own.shape || "cut", depth: own.depth ?? 0.5, keep: own.keep ?? true },
   }
 }
 function set(name, value) {
@@ -80,6 +93,7 @@ function tick(now) {
   if (dirty && film && !busy) {
     dirty = false
     film.frame(screen, Math.floor(t * FPS + 1e-6) / FPS)
+    gizmo()
     $("seek").value = t / film.duration
     $("seek").style.setProperty("--v", (t / film.duration) * 100 + "%")
     $("clock").value = `${t.toFixed(1)} / ${film.duration} s`
@@ -99,7 +113,6 @@ function syncMusic(jump) {
   else audio.pause()
 }
 $("play").onclick = () => play(!playing)
-$("screen").onclick = () => !busy && play(!playing)
 $("seek").oninput = (e) => { t = Math.min(e.target.value * film.duration, film.duration - 1 / FPS); dirty = true; syncMusic(true) }
 addEventListener("keydown", (e) => {
   if (e.code !== "Space" || busy) return
@@ -181,6 +194,8 @@ function drawPick(name) {
     const v = PICKS[name].find((o) => String(o[0]) === b.dataset.v)[0]
     mark(box, v)
     if (name === "duration") t = (t / film.duration) * v
+    if (name === "shape") $("shape-hint").textContent = SHAPE_HINT[v]
+    if (name === "axis") { (state.byScene[state.scene] ||= {}).axis = v; film.look.axis = v; dirty = true; return save() }
     set(name, v)
     if (name === "duration") { rebuild(); syncMusic(true); limitMusic() }
   })
@@ -193,7 +208,15 @@ function fill() {
   $("showCode").checked = c.showCode
   $("code-more").hidden = !c.showCode
   $("own-words").hidden = !s.info.words
-  $("own-picture").hidden = !s.info.picture
+  $("own-file").hidden = !s.info.upload
+  $("flat-more").hidden = state.upload?.kind === "mesh"
+  $("shape-hint").textContent = SHAPE_HINT[c.shape]
+  $("depth").value = c.depth
+  paint($("depth"))
+  $("depth-at").value = Math.round(c.depth * 100) + "%"
+  $("keep").checked = c.keep
+  $("keep").disabled = state.upload?.kind === "mesh" && !state.upload.colors
+  showPose(c.pose)
   for (const name in PICKS) mark(document.querySelector(`[data-for=${name}]`), c[name])
   $("colors").replaceChildren(...Object.keys(s.info.colors).map((k) => {
     const l = document.createElement("label")
@@ -216,39 +239,225 @@ $("reset-colors").onclick = () => { delete state.byScene[state.scene]?.colors; f
 $("form").onsubmit = (e) => e.preventDefault()
 
 function dropZone(zone, input, use) {
-  input.onchange = () => { if (input.files[0]) use(input.files[0]); input.value = "" }
+  const all = input.multiple
+  input.onchange = () => { if (input.files[0]) use(all ? [...input.files] : input.files[0]); input.value = "" }
   zone.ondragover = (e) => { e.preventDefault(); zone.classList.add("over") }
   zone.ondragleave = () => zone.classList.remove("over")
-  zone.ondrop = (e) => { e.preventDefault(); zone.classList.remove("over"); if (e.dataTransfer.files[0]) use(e.dataTransfer.files[0]) }
+  zone.ondrop = (e) => {
+    e.preventDefault()
+    zone.classList.remove("over")
+    document.body.classList.remove("dropping")
+    const f = e.dataTransfer.files
+    if (f[0]) use(all ? [...f] : f[0])
+  }
 }
-addEventListener("dragover", (e) => e.preventDefault())
-addEventListener("drop", (e) => e.preventDefault())
+addEventListener("dragover", (e) => { e.preventDefault(); if (!busy) document.body.classList.add("dropping") })
+addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dropping") })
+addEventListener("drop", (e) => {
+  e.preventDefault()
+  document.body.classList.remove("dropping")
+  const list = [...(e.dataTransfer?.files || [])]
+  if (!list.length || busy || e.target.closest(".drop")) return
+  if (list.some(canRead)) useFiles(list)
+  else if (list[0].type.startsWith("audio/") || /\.(mp3|m4a|wav|aac|ogg|flac)$/i.test(list[0].name)) useMusic(list[0])
+  else useFiles(list)
+})
 
-async function usePicture(file) {
+// ---------- your own file ----------
+const UPLOAD = scenes => scenes.find((s) => s.info.upload)
+async function useFiles(list) {
+  const target = UPLOAD(scenes)
+  if (!target || busy) return
+  say("Reading " + list[0].name + "…")
   try {
-    const img = await createImageBitmap(file)
-    const k = 170 / Math.max(img.width, img.height)
-    const width = Math.max(1, Math.round(img.width * k)), height = Math.max(1, Math.round(img.height * k))
-    const c = new OffscreenCanvas(width, height).getContext("2d")
-    c.imageSmoothingQuality = "high"
-    c.drawImage(img, 0, 0, width, height)
-    state.picture = { pixels: c.getImageData(0, 0, width, height).data, width, height }
-    $("picture-drop").querySelector("b").textContent = file.name
-    $("picture-clear").hidden = false
+    const upload = await readFiles(list)
+    state.upload = upload
+    if (state.scene !== target.id) choose(target.id)
+    const own = (state.byScene[target.id] ||= {})
+    if (upload.suggest) own.shape = upload.suggest
+    own.pose = { ...FLAT_POSE }
+    $("upload-name").textContent = upload.name
+    $("upload-note").textContent = upload.kind === "mesh"
+      ? `${upload.triangles.toLocaleString("en-US")} triangles. Choose again to replace it.`
+      : upload.photo ? "A photo becomes a relief: its bright parts come forward." : "Choose again to replace it."
+    $("upload-clear").hidden = false
     say("")
+    fill()
     rebuild()
-    thumb(scene())
+    thumb(target)
     t = 0
     play(true)
-  } catch { say("That picture could not be opened. Try a PNG or JPG.", true) }
+  } catch (e) {
+    console.error(e)
+    say(e.message || "That file could not be read.", true)
+  }
 }
-dropZone($("picture-drop"), $("picture"), usePicture)
-$("picture-clear").onclick = () => {
-  state.picture = null
-  $("picture-drop").querySelector("b").textContent = "Choose a picture"
-  $("picture-clear").hidden = true
+$("upload").accept = ACCEPT
+dropZone($("upload-drop"), $("upload"), useFiles)
+$("upload-clear").onclick = () => {
+  state.upload = null
+  $("upload-name").textContent = "Choose a file"
+  $("upload-note").textContent = "SVG, PNG or JPG, or a 3D model: GLB, OBJ or STL. You can also drop it anywhere."
+  $("upload-clear").hidden = true
+  fill()
   rebuild()
   thumb(scene())
+}
+$("depth").oninput = (e) => { paint(e.target); $("depth-at").value = Math.round(e.target.value * 100) + "%"; set("depth", +e.target.value) }
+$("keep").onchange = (e) => set("keep", e.target.checked)
+
+// ---------- angle: sliders, views, dragging the preview, the axes ----------
+const D = Math.PI / 180
+const paint = (r) => r.style.setProperty("--v", ((r.value - r.min) / (r.max - r.min)) * 100 + "%")
+const pose = () => choice().pose
+function showPose(p) {
+  for (const [k, id] of [["x", "rx"], ["y", "ry"], ["z", "rz"], ["size", "size"]]) {
+    $(id).value = p[k]
+    paint($(id))
+    if (document.activeElement !== $(id + "-n")) $(id + "-n").value = Math.round(p[k]) + (k === "size" ? "%" : "°")
+  }
+}
+// a new angle needs no rebuild: the dots stay where they are and only turn
+function setPose(p) {
+  const wrap = (a) => ((((a + 180) % 360) + 360) % 360) - 180
+  p = { x: wrap(p.x), y: wrap(p.y), z: wrap(p.z), size: Math.min(250, Math.max(30, p.size)) }
+  ;(state.byScene[state.scene] ||= {}).pose = p
+  if (film) film.look.pose = p
+  showPose(p)
+  dirty = true
+  clearTimeout(setPose.later)
+  setPose.later = setTimeout(save, 300)
+}
+for (const [k, id] of [["x", "rx"], ["y", "ry"], ["z", "rz"], ["size", "size"]]) {
+  $(id).oninput = (e) => setPose({ ...pose(), [k]: +e.target.value })
+  $(id + "-n").onchange = (e) => {
+    const v = parseFloat(e.target.value)
+    if (isFinite(v)) setPose({ ...pose(), [k]: v })
+    e.target.value = ""
+    showPose(pose())
+  }
+  $(id + "-n").onfocus = (e) => e.target.select()
+}
+const VIEWS = {
+  front: [0, 0], back: [0, 180], left: [0, 90], right: [0, -90], top: [90, 0], bottom: [-90, 0],
+}
+function look(name) { const [x, y] = VIEWS[name]; setPose({ x, y, z: 0, size: pose().size }) }
+for (const b of document.querySelectorAll("[data-view]")) b.onclick = () => look(b.dataset.view)
+$("angle-reset").onclick = () => setPose({ ...FLAT_POSE })
+
+// turn a rotation matrix back into X, Y and Z angles (Blender's XYZ order)
+function angles(m) {
+  const y = Math.asin(Math.max(-1, Math.min(1, -m[6])))
+  if (Math.abs(m[6]) > 0.9999) return { x: Math.atan2(-m[5], m[4]) / D, y: y / D, z: 0 }
+  return { x: Math.atan2(m[7], m[8]) / D, y: y / D, z: Math.atan2(m[3], m[0]) / D }
+}
+function matrix(p) {
+  const r = (axis, a) => {
+    const c = Math.cos(a * D), s = Math.sin(a * D)
+    return axis === "x" ? [1, 0, 0, 0, c, -s, 0, s, c] : axis === "y" ? [c, 0, s, 0, 1, 0, -s, 0, c] : [c, -s, 0, s, c, 0, 0, 0, 1]
+  }
+  return times(r("z", p.z), times(r("y", p.y), r("x", p.x)))
+}
+// dragging turns the subject the way your hand moves, whatever angle it is at
+function orbit(dx, dy) {
+  const p = pose()
+  const turn = times([Math.cos(dx * D), 0, Math.sin(dx * D), 0, 1, 0, -Math.sin(dx * D), 0, Math.cos(dx * D)],
+    times([1, 0, 0, 0, Math.cos(dy * D), -Math.sin(dy * D), 0, Math.sin(dy * D), Math.cos(dy * D)], matrix(p)))
+  setPose({ ...angles(turn), size: p.size })
+}
+const pointers = new Map()
+let moved = 0, pinch = 0
+$("screen").addEventListener("pointerdown", (e) => {
+  if (busy) return
+  try { $("screen").setPointerCapture(e.pointerId) } catch {}
+  pointers.set(e.pointerId, [e.clientX, e.clientY])
+  moved = 0
+  pinch = 0
+})
+$("screen").addEventListener("pointermove", (e) => {
+  const was = pointers.get(e.pointerId)
+  if (!was || busy) return
+  const now = [e.clientX, e.clientY]
+  pointers.set(e.pointerId, now)
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]
+    const gap = Math.hypot(a[0] - b[0], a[1] - b[1])
+    if (pinch) setPose({ ...pose(), size: pose().size * (gap / pinch) })
+    pinch = gap
+    moved = 99
+    return
+  }
+  const dx = now[0] - was[0], dy = now[1] - was[1]
+  moved += Math.abs(dx) + Math.abs(dy)
+  if (moved > 4) { orbit(dx * 0.5, dy * 0.5); $("screen").classList.add("turning") }
+})
+const lift = (e) => {
+  if (!pointers.delete(e.pointerId)) return
+  if (!pointers.size) $("screen").classList.remove("turning")
+  if (e.type === "pointerup" && moved <= 4 && !pointers.size && !busy) play(!playing)
+  pinch = 0
+}
+$("screen").addEventListener("pointerup", lift)
+$("screen").addEventListener("pointercancel", lift)
+$("screen").addEventListener("wheel", (e) => {
+  if (busy) return
+  e.preventDefault()
+  setPose({ ...pose(), size: pose().size * Math.exp(-e.deltaY * 0.0015) })
+}, { passive: false })
+$("screen").addEventListener("dblclick", () => !busy && setPose({ ...FLAT_POSE }))
+addEventListener("keydown", (e) => {
+  if (busy || e.metaKey || e.altKey || e.target.closest("input, textarea")) return
+  const key = e.code.replace(/^(Digit|Numpad)/, "")
+  const name = { 1: e.ctrlKey ? "back" : "front", 3: e.ctrlKey ? "left" : "right", 7: e.ctrlKey ? "bottom" : "top" }[key]
+  if (!name) return
+  e.preventDefault()
+  look(name)
+})
+
+// the coloured axes in the corner, like Blender's: they show which way the subject
+// faces right now, and clicking one looks straight along it
+const AXES = [["x", [1, 0, 0], "right", "left"], ["y", [0, 1, 0], "top", "bottom"], ["z", [0, 0, 1], "front", "back"]]
+const NS = "http://www.w3.org/2000/svg"
+const ends = []
+for (const [name, , plus, minus] of AXES)
+  for (const [sign, view] of [[1, plus], [-1, minus]]) {
+    const g = document.createElementNS(NS, "g")
+    g.classList.add("end", name, sign > 0 ? "plus" : "minus")
+    g.setAttribute("role", "button")
+    g.setAttribute("tabindex", "0")
+    g.setAttribute("aria-label", `Look from the ${view}`)
+    const line = document.createElementNS(NS, "line")
+    const dot = document.createElementNS(NS, "circle")
+    dot.setAttribute("r", sign > 0 ? 9 : 7)
+    g.append(line, dot)
+    if (sign > 0) {
+      const label = document.createElementNS(NS, "text")
+      label.textContent = name.toUpperCase()
+      g.append(label)
+    }
+    g.onclick = () => look(view)
+    g.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); look(view) } }
+    $("gizmo").append(g)
+    ends.push({ g, line, dot, name, sign })
+  }
+function gizmo() {
+  if (!film) return
+  const m = film.orient(t)
+  const placed = ends.map((e) => {
+    const k = AXES.findIndex((a) => a[0] === e.name)
+    const v = [m[k], m[3 + k], m[6 + k]].map((x) => x * e.sign)
+    return { ...e, x: v[0] * 34, y: -v[1] * 34, z: v[2] }
+  })
+  placed.sort((a, b) => a.z - b.z)
+  for (const p of placed) {
+    p.line.setAttribute("x2", p.x)
+    p.line.setAttribute("y2", p.y)
+    p.dot.setAttribute("cx", p.x)
+    p.dot.setAttribute("cy", p.y)
+    p.g.querySelector("text")?.setAttribute("x", p.x)
+    p.g.querySelector("text")?.setAttribute("y", p.y + 0.5)
+    $("gizmo").append(p.g)
+  }
 }
 
 const minutes = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
@@ -364,7 +573,7 @@ $("export").onclick = async () => {
 }
 
 function finish({ done, silent }, s, c) {
-  const words = s.info.title + " " + (s.info.words ? c.input.words : c.message)
+  const words = s.info.upload && state.upload ? state.upload.name.replace(/\.[^.]*$/, "") : s.info.title + " " + (s.info.words ? c.input.words : c.message)
   const name = "ascii-" + words.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) + ".mp4"
   ready = { url: URL.createObjectURL(done), file: new File([done], name, { type: "video/mp4" }) }
   $("download").href = ready.url

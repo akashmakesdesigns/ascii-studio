@@ -42,10 +42,11 @@ export function letters(grid, cloud, look, t) {
   grid.rgb.fill(0)
   grid.depth.fill(-1e9)
   const turn = angle(look, t)
+  const m = orient(look, turn), pivot = cloud.middle ?? 1
   if (look.floor) floor(grid, look, t)
   weather(grid, look, t, false)
-  subject(grid, cloud, look, t, turn)
-  for (const g of cloud.glints) glint(grid, g, look, t, turn)
+  subject(grid, cloud, look, t, m, pivot)
+  for (const g of cloud.glints) glint(grid, g, look, t, m, pivot)
   weather(grid, look, t, true)
   message(grid, look, t)
   return { turn: ((turn / TAU) * 360 + 3600) % 360, used: grid.letter.reduce((n, c) => n + (c > 32), 0) }
@@ -57,10 +58,38 @@ export function angle(look, t) {
   return look.swing ? Math.sin(u * TAU * 2) * 0.62 : u * TAU
 }
 
+// The turntable spin, and then your tilt on top (X, then Y, then Z, like Blender),
+// as one 3 by 3 rotation. With no tilt this is exactly the plain spin.
+export function orient(look, turn) {
+  const p = look.pose || {}, d = Math.PI / 180
+  const turnAbout = (axis, a) => {
+    const c = Math.cos(a), s = Math.sin(a)
+    return axis === "x" ? [1, 0, 0, 0, c, -s, 0, s, c]
+      : axis === "z" ? [c, -s, 0, s, c, 0, 0, 0, 1]
+      : [c, 0, s, 0, 1, 0, -s, 0, c]
+  }
+  let m = turnAbout(look.axis || "y", turn)
+  m = times(turnAbout("x", (p.x || 0) * d), m)
+  m = times(turnAbout("y", (p.y || 0) * d), m)
+  m = times(turnAbout("z", (p.z || 0) * d), m)
+  m.size = (p.size ?? 100) / 100
+  return m
+}
+export function times(a, b) {
+  const o = []
+  for (let r = 0; r < 3; r++)
+    for (let c = 0; c < 3; c++) o.push(a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c])
+  return o
+}
+// where a point lands: turned about the middle of the subject, then sized
+function place(m, x, y, z, mid) {
+  const k = m.size, dy = y - mid
+  return [k * (m[0] * x + m[1] * dy + m[2] * z), y + (k * (m[3] * x + m[4] * dy + m[5] * z) - dy), k * (m[6] * x + m[7] * dy + m[8] * z)]
+}
+
 // walk every dot, keep the one nearest the camera in each cell
-function subject(grid, cloud, look, t, turn) {
+function subject(grid, cloud, look, t, m, mid) {
   const D = cloud.data, S = Cloud.STRIDE
-  const c = Math.cos(turn), s = Math.sin(turn)
   const clock = t / look.stretch
   const beat = look.beat ? heartbeat(t) * clamp(clock - cloud.ends) : 0
   for (let i = 0; i < D.length; i += S) {
@@ -75,8 +104,8 @@ function subject(grid, cloud, look, t, turn) {
     }
     if (beat) { x *= 1 + beat; z *= 1 + beat; y = 1 + (y - 1) * (1 + beat) }
 
-    const wx = x * c + z * s
-    const wz = z * c - x * s
+    const [wx, wy, wz] = place(m, x, y, z, mid)
+    y = wy
     const near = LENS / (FAR - wz)
     const col = Math.floor(COLS / 2 + wx * near * 1.5)
     const row = Math.floor(grid.horizon + (EYE - y) * near)
@@ -84,13 +113,18 @@ function subject(grid, cloud, look, t, turn) {
     const cell = row * COLS + col
     if (wz <= grid.depth[cell]) continue
 
-    const nx = D[i + 3] * c + D[i + 5] * s
-    const nz = D[i + 5] * c - D[i + 3] * s
-    if (D[i + 14] && nz * (FAR - wz) - nx * wx + D[i + 4] * (EYE - y) < 0) continue
+    const ox = D[i + 3], oy = D[i + 4], oz = D[i + 5]
+    let nx = m[0] * ox + m[1] * oy + m[2] * oz
+    let ny = m[3] * ox + m[4] * oy + m[5] * oz
+    let nz = m[6] * ox + m[7] * oy + m[8] * oz
+    const facing = nz * (FAR - wz) - nx * wx + ny * (EYE - y)
+    // 1: a closed surface, hide its far side. 2: a surface seen from both sides
+    if (D[i + 14] === 1 && facing < 0) continue
+    if (D[i + 14] === 2 && facing < 0) { nx = -nx; ny = -ny; nz = -nz }
     grid.depth[cell] = wz
 
     // light it, then let the brightness choose the letter
-    const lit = Math.max(0, nx * LAMP[0] + D[i + 4] * LAMP[1] + nz * LAMP[2])
+    const lit = Math.max(0, nx * LAMP[0] + ny * LAMP[1] + nz * LAMP[2])
     const glow = D[i + 12]
     let bright = D[i + 11] * (glow + (1 - glow) * (0.2 + 0.95 * lit))
     if (D[i + 13] >= 0) bright *= 0.62 + 0.38 * Math.sin(t * 4.2 + D[i + 13] * TAU)
@@ -165,12 +199,10 @@ function weather(grid, look, t, front) {
 }
 
 // long thin rays that burst out of a shining point, then settle
-function glint(grid, g, look, t, turn) {
+function glint(grid, g, look, t, m, mid) {
   const age = t / look.stretch - g.at
   if (age < 0) return
-  const [x, y, z] = g.pos
-  const c = Math.cos(turn), s = Math.sin(turn)
-  const [cx, cy] = grid.project(x * c + z * s, y, z * c - x * s)
+  const [cx, cy] = grid.project(...place(m, ...g.pos, mid))
   const power = 0.28 + 0.1 * Math.sin(t * 3) + 0.8 * Math.exp(-age * 2.2)
   const reach = 7 + 10 * power
   for (const [dx, dy, ch] of [[0, -1, "|"], [1.5, 0, "-"], [-1.5, 0, "-"], [0.8, -0.9, "/"], [-0.8, -0.9, "\\"]]) {

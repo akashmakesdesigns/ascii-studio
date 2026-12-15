@@ -33,7 +33,22 @@ header p, .private, .credit { color: var(--soft); font-size: 13px; text-wrap: pr
 
 main { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; padding: 20px 24px 16px; gap: 14px }
 .stage { min-height: 0; display: grid; place-items: center; container-type: size }
-#screen { display: block; height: min(100cqh, 100cqw * 16 / 9); aspect-ratio: 9 / 16; border-radius: 14px; background: #04050c; box-shadow: 0 0 0 1px var(--line), 0 24px 60px -20px #000; cursor: pointer }
+.view { position: relative; height: min(100cqh, 100cqw * 16 / 9); aspect-ratio: 9 / 16 }
+#screen { display: block; width: 100%; height: 100%; border-radius: 14px; background: #04050c; box-shadow: 0 0 0 1px var(--line), 0 24px 60px -20px #000; cursor: grab; touch-action: none }
+#screen.turning { cursor: grabbing }
+
+/* the axes in the corner, coloured as in Blender */
+#gizmo { position: absolute; top: 5%; right: 3.5%; width: min(22%, 92px); aspect-ratio: 1; overflow: visible; user-select: none; -webkit-user-select: none }
+.end { cursor: pointer; --c: #ff4f6a }
+.end.y { --c: #8bd640 } .end.z { --c: #3d93ff }
+.end line { stroke: var(--c); stroke-width: 3; stroke-linecap: round }
+.end.minus line { display: none }
+.end circle { fill: var(--c); stroke: var(--c); stroke-width: 2; transition: r .12s var(--out) }
+.end.minus circle { fill: color-mix(in srgb, var(--c) 28%, #04050c) }
+.end text { fill: #0b0c14; font: 700 11px Geist, sans-serif; text-anchor: middle; dominant-baseline: middle; pointer-events: none }
+.end:focus-visible { outline: none } .end:focus-visible circle { stroke: #fff }
+@media (hover: hover) { .end:hover circle { stroke: #fff } }
+.busy #gizmo { display: none }
 .transport { display: flex; align-items: center; gap: 14px; width: min(100%, 520px); margin: 0 auto }
 .round { width: 44px; height: 44px; border-radius: 50%; background: var(--field); display: grid; place-items: center; flex: none; transition: background .16s, scale .16s var(--out) }
 .round:active, .primary:active { scale: .96 }
@@ -73,9 +88,25 @@ summary { cursor: pointer; color: var(--soft); font-size: 13px; padding: 4px 0 }
 .colors input:focus-visible { border-radius: 50% }
 
 .pick { display: flex; flex-wrap: wrap; gap: 6px }
+.more { display: grid; gap: 8px }
+.views { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px }
+.views button { padding: 8px 0; border-radius: 9px; background: var(--field); color: var(--soft); transition: background .16s, color .16s }
+.views button:active { scale: .97 }
+.axis { display: grid; grid-template-columns: 74px minmax(0, 1fr) 56px; align-items: center; gap: 10px; margin-top: 0 !important }
+.axis label { display: flex; align-items: center; gap: 7px; font-weight: 450; color: var(--soft) }
+.axis label i { flex: none; width: 17px; height: 17px; border-radius: 5px; display: grid; place-items: center; font: 700 10.5px Geist, sans-serif; color: #0b0c14; background: var(--soft) }
+.axis i.x { background: #ff4f6a } .axis i.y { background: #8bd640 } .axis i.z { background: #3d93ff }
+.num { width: 100%; text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; padding: 5px 8px; border-radius: 7px; background: var(--field); border: 1px solid transparent; color: var(--text) }
+input.num:focus { outline: 0; border-color: var(--amber) }
+output.num { background: none; color: var(--soft); padding-right: 0 }
+input:disabled + i { opacity: .4 }
+.switch:has(input:disabled) { cursor: default; color: var(--soft) }
+
+/* dropping a file anywhere on the page */
+body.dropping::after { content: "Drop to turn it into letters"; position: fixed; inset: 10px; z-index: 20; display: grid; place-items: center; border: 2px dashed var(--amber); border-radius: 18px; background: #0c0d13d9; color: var(--amber); font-size: 18px; font-weight: 600; pointer-events: none }
 .pick button { padding: 8px 12px; border-radius: 9px; background: var(--field); color: var(--soft); transition: background .16s, color .16s }
 .pick button[aria-checked=true] { background: var(--text); color: #12141c; font-weight: 560 }
-@media (hover: hover) { .pick button:not([aria-checked=true]):hover, .round:hover { background: var(--field-up); color: var(--text) } .text:hover, summary:hover { color: var(--text) } body:not(.busy) .primary:hover { background: #ffd078 } .busy .primary:hover { background: #343a4e } }
+@media (hover: hover) { .pick button:not([aria-checked=true]):hover, .views button:hover, .round:hover { background: var(--field-up); color: var(--text) } .text:hover, summary:hover { color: var(--text) } body:not(.busy) .primary:hover { background: #ffd078 } .busy .primary:hover { background: #343a4e } }
 
 .drop { position: relative; display: grid; gap: 2px; padding: 12px; border-radius: 9px; background: var(--field); cursor: pointer; font-weight: 450; margin-top: 0 !important; overflow: hidden }
 .drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer }
@@ -120,6 +151,8 @@ body.busy form, body.busy .subjects, body.busy .transport { opacity: .45; pointe
   footer { position: fixed; inset: auto 0 0; z-index: 3; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--panel) }
   input[type=text], textarea, #code { font-size: 16px }
   .pick button { padding: 11px 14px }
+  .views button { padding: 11px 0 }
+  .num { font-size: 16px }
   .text, summary { padding: 10px 0 }
 }
 @media (max-width: 900px) and (max-height: 500px) {

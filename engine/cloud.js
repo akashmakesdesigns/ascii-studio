@@ -59,6 +59,7 @@ export class Cloud {
 
   // at: 0..1 through the part   light: 0..1 base brightness
   // glow: 0 takes light from the lamp, 1 shines by itself
+  // solid: 1 hides the dot when its surface faces away, 2 lights both sides
   dot(p, n, color, o = {}) {
     let pal = this.palettes.indexOf(o.chars)
     if (pal < 0) pal = this.palettes.push(o.chars) - 1
@@ -66,7 +67,7 @@ export class Cloud {
     this.data.push(
       p[0], p[1], p[2], n[0], n[1], n[2], color[0], color[1], color[2],
       this.time(o.at), pal, o.light ?? 1, o.glow ?? 0, o.twinkle ?? -1,
-      o.solid ? 1 : 0, c ? c[0] : NaN, c ? c[1] : 0, c ? c[2] : 0, this.random(),
+      o.solid === 2 ? 2 : o.solid ? 1 : 0, c ? c[0] : NaN, c ? c[1] : 0, c ? c[2] : 0, this.random(),
     )
   }
 
@@ -154,6 +155,10 @@ export class Cloud {
   done() {
     this.size = this.data.length / STRIDE
     this.data = Float32Array.from(this.data)
+    // the height you tilt it around: halfway up the subject
+    let lo = Infinity, hi = -Infinity
+    for (let i = 1; i < this.data.length; i += STRIDE) { lo = Math.min(lo, this.data[i]); hi = Math.max(hi, this.data[i]) }
+    this.middle = this.size ? (lo + hi) / 2 : 1
     this.ticks.sort((a, b) => a - b)
     this.ends = Math.max(0, ...this.parts.map((p) => p.to))
     return this

@@ -32,7 +32,7 @@ onmessage = async ({ data }) => {
       self.fonts.add(await face.load())
     }
     const m = await import(`../scenes/${file}`)
-    const film = makeFilm({ info: m.info, build: m.build, source }, engineSource, choice)
+    const film = makeFilm({ info: m.info, build: m.build, listing: m.listing, source }, engineSource, choice)
     const canvas = new OffscreenCanvas(W, H)
     const ctx = canvas.getContext("2d", { alpha: false })
 
